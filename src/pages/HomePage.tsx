@@ -3,6 +3,7 @@ import OfflineStatus from '../components/OfflineStatus'
 import IngredientManager from '../features/ingredients/IngredientManager'
 import { RecipeManager } from '../features/recipes/RecipeManager'
 import CostingManager from '../features/costing/CostingManager'
+import TechnicalSheetManager from '../features/technical-sheets/TechnicalSheetManager'
 
 function HomePage() {
     return (
@@ -55,6 +56,9 @@ function HomePage() {
                 <div className="mt-8">
                     <RecipeManager />
                 </div>
+
+                {/* Módulo de fichas técnicas gastronómicas */}
+                <TechnicalSheetManager />
 
             </div>
         </main>
