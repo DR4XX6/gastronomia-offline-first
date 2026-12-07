@@ -259,3 +259,34 @@ describe('Comunicación concurrente con el Worker', () => {
         expect(FakeWorker.instances).toHaveLength(1)
     })
 })
+
+describe('Respaldo SQLite: contrato de comunicación', () => {
+    it('solicita la exportación y recibe los bytes del Worker', async () => {
+        const pending = database.exportDatabaseBackup()
+        const { worker, message } = await sent('backup:export')
+        const bytes = new TextEncoder().encode('SQLite format 3\u0000')
+        worker.reply({ type: 'backup-result', requestId: message.requestId, bytes })
+        await expect(pending).resolves.toEqual(bytes)
+    })
+
+    it('propaga un error de exportación', async () => {
+        const pending = database.exportDatabaseBackup()
+        const { worker, message } = await sent('backup:export')
+        worker.reply({ type: 'backup-error', requestId: message.requestId, message: 'No se pudo exportar' })
+        await expect(pending).rejects.toThrow('No se pudo exportar')
+    })
+
+    it('separa las respuestas de respaldo y catálogo concurrentes', async () => {
+        const backupPending = database.exportDatabaseBackup()
+        const ingredientsPending = database.listIngredients()
+        const first = await sent('backup:export')
+        const second = await sent('ingredients:list')
+        expect(first.message.requestId).not.toBe(second.message.requestId)
+        const ingredients = [{ id: 'ing-1', name: 'Sal' }]
+        const bytes = new Uint8Array([1, 2, 3])
+        second.worker.reply({ type: 'ingredients-result', requestId: second.message.requestId, ingredients })
+        first.worker.reply({ type: 'backup-result', requestId: first.message.requestId, bytes })
+        await expect(ingredientsPending).resolves.toEqual(ingredients)
+        await expect(backupPending).resolves.toEqual(bytes)
+    })
+})

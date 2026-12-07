@@ -45,6 +45,8 @@ type DatabaseMessage =
         }
     | { type: 'costing-result'; requestId: number; snapshot: CostingSnapshot }
     | { type: 'costing-error'; requestId: number; message: string }
+    | { type: 'backup-result'; requestId: number; bytes: Uint8Array }
+    | { type: 'backup-error'; requestId: number; message: string }
 
 type IngredientCommand =
     | { type: 'ingredients:list' }
@@ -65,25 +67,30 @@ type RecipeIngredientCommand =
 
 type PendingRequest =
     | {
-          kind: 'costing'
-          resolve: (snapshot: CostingSnapshot) => void
+          kind: 'backup'
+          resolve: (bytes: Uint8Array) => void
           reject: (error: Error) => void
       }
     | {
-          kind: 'ingredients'
-          resolve: (ingredients: Ingredient[]) => void
-          reject: (error: Error) => void
-      }
+            kind: 'costing'
+            resolve: (snapshot: CostingSnapshot) => void
+            reject: (error: Error) => void
+    }
     | {
-          kind: 'recipes'
-          resolve: (recipes: Recipe[]) => void
-          reject: (error: Error) => void
-      }
+            kind: 'ingredients'
+            resolve: (ingredients: Ingredient[]) => void
+            reject: (error: Error) => void
+    }
     | {
-          kind: 'recipeIngredients'
-          resolve: (recipeIngredients: RecipeIngredient[]) => void
-          reject: (error: Error) => void
-      }
+            kind: 'recipes'
+            resolve: (recipes: Recipe[]) => void
+            reject: (error: Error) => void
+    }
+    | {
+            kind: 'recipeIngredients'
+            resolve: (recipeIngredients: RecipeIngredient[]) => void
+            reject: (error: Error) => void
+    }
 
 let worker: Worker | null = null
 let databasePromise: Promise<string> | null = null
@@ -143,7 +150,15 @@ export function initializeLocalDatabase(): Promise<string> {
 
                 pendingRequests.delete(message.requestId)
 
-                if (request.kind === 'costing') {
+                if (request.kind === 'backup') {
+                    if (message.type === 'backup-result' && message.bytes instanceof Uint8Array) {
+                        request.resolve(message.bytes)
+                    } else if (message.type === 'backup-error') {
+                        request.reject(new Error(message.message))
+                    } else {
+                        request.reject(new Error('Respuesta inesperada del respaldo'))
+                    }
+                } else if (request.kind === 'costing') {
                     if (message.type === 'costing-result') {
                         request.resolve(message.snapshot)
                     } else if (message.type === 'costing-error') {
@@ -476,4 +491,23 @@ export async function sendCostingRequest(command: CostingCommand): Promise<Costi
 
 export function listCostingSettings(): Promise<CostingSnapshot> {
     return sendCostingRequest({ type: 'costing:list' })
+}
+
+/** Exporta una instantánea de SQLite usando el Worker existente. */
+export async function exportDatabaseBackup(): Promise<Uint8Array> {
+    await initializeLocalDatabase()
+    return new Promise<Uint8Array>((resolve, reject) => {
+        if (!worker) {
+            reject(new Error('SQLite no está disponible'))
+            return
+        }
+        const requestId = ++nextRequestId
+        pendingRequests.set(requestId, { kind: 'backup', resolve, reject })
+        try {
+            worker.postMessage({ type: 'backup:export', requestId })
+        } catch (error) {
+            pendingRequests.delete(requestId)
+            reject(error instanceof Error ? error : new Error(String(error)))
+        }
+    })
 }

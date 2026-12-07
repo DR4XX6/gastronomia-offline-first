@@ -4,6 +4,7 @@ import IngredientManager from '../features/ingredients/IngredientManager'
 import { RecipeManager } from '../features/recipes/RecipeManager'
 import CostingManager from '../features/costing/CostingManager'
 import TechnicalSheetManager from '../features/technical-sheets/TechnicalSheetManager'
+import BackupManager from '../features/backup/BackupManager'
 
 function HomePage() {
     return (
@@ -59,6 +60,9 @@ function HomePage() {
 
                 {/* Módulo de fichas técnicas gastronómicas */}
                 <TechnicalSheetManager />
+
+                {/* Copias de seguridad locales */}
+                <BackupManager />
 
             </div>
         </main>

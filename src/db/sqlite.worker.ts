@@ -22,7 +22,17 @@ type RecipeIngredientRequest =
     | { type: 'recipe-ingredients:delete'; requestId: number; id: string; recipeId: string }
 
 type CostingRequest = CostingCommand & { requestId: number }
-type DatabaseRequest = IngredientRequest | RecipeRequest | RecipeIngredientRequest | CostingRequest
+type BackupRequest = {
+    type: 'backup:export'
+    requestId: number
+}
+
+type DatabaseRequest =
+    | IngredientRequest
+    | RecipeRequest
+    | RecipeIngredientRequest
+    | CostingRequest
+    | BackupRequest
 
 function isCostingRequest(request: DatabaseRequest): request is CostingRequest {
     return request.type.startsWith('costing:')
@@ -200,6 +210,22 @@ async function initializeDatabase() {
         self.onmessage = (event: MessageEvent<DatabaseRequest>) => {
             const request = event.data
             try {
+                // Exportación completa de la base de datos local.
+                if (request.type === 'backup:export') {
+                    const bytes = sqlite3.capi.sqlite3_js_db_export(db)
+
+                    if (!bytes.length) {
+                        throw new Error('No se pudo exportar la base de datos')
+                    }
+
+                    self.postMessage({
+                        type: 'backup-result',
+                        requestId: request.requestId,
+                        bytes,
+                    })
+
+                    return
+                }
                 // Costeo: las configuraciones ausentes siguen siendo NULL/no existentes.
                 // Los registros antiguos no reciben precios ni cantidades inventadas.
                 if (isCostingRequest(request)) {
@@ -221,10 +247,10 @@ async function initializeDatabase() {
                                 (ingredient_id, purchase_quantity, purchase_unit, purchase_price, waste_percent)
                                 VALUES (?,?,?,?,?)
                                 ON CONFLICT(ingredient_id) DO UPDATE SET
-                                  purchase_quantity=excluded.purchase_quantity,
-                                  purchase_unit=excluded.purchase_unit,
-                                  purchase_price=excluded.purchase_price,
-                                  waste_percent=excluded.waste_percent`,
+                                    purchase_quantity=excluded.purchase_quantity,
+                                    purchase_unit=excluded.purchase_unit,
+                                    purchase_price=excluded.purchase_price,
+                                    waste_percent=excluded.waste_percent`,
                             bind: [p.ingredientId, p.purchaseQuantity, p.purchaseUnit, p.purchasePrice, p.wastePercent],
                         })
                     }
@@ -251,9 +277,9 @@ async function initializeDatabase() {
                                 (association_id, net_quantity, recipe_unit, waste_percent)
                                 VALUES (?,?,?,?)
                                 ON CONFLICT(association_id) DO UPDATE SET
-                                  net_quantity=excluded.net_quantity,
-                                  recipe_unit=excluded.recipe_unit,
-                                  waste_percent=excluded.waste_percent`,
+                                    net_quantity=excluded.net_quantity,
+                                    recipe_unit=excluded.recipe_unit,
+                                    waste_percent=excluded.waste_percent`,
                             bind: [p.associationId, p.netQuantity, p.recipeUnit, p.wastePercent],
                         })
                     }
@@ -557,7 +583,9 @@ async function initializeDatabase() {
                 })
             } catch (error) {
                 self.postMessage({
-                    type: isCostingRequest(request)
+                    type: request.type === 'backup:export'
+                        ? 'backup-error'
+                        : isCostingRequest(request)
                         ? 'costing-error'
                         : isRecipeIngredientRequest(request)
                         ? 'recipe-ingredients-error'
