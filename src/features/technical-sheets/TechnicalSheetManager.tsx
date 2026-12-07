@@ -4,6 +4,8 @@ import {
     listRecipes,
     listRecipeIngredients,
     listCostingSettings,
+    getRecipeDetails,
+    saveRecipeDetails,
 } from '../../db/database'
 
 import { buildRecipeCostPreview } from '../../domain/costingSettings'
@@ -11,7 +13,7 @@ import type { Ingredient } from '../../domain/ingredient'
 import type { Recipe } from '../../domain/recipe'
 import type { RecipeIngredient } from '../../domain/recipeIngredient'
 import type { CostingSnapshot } from '../../domain/costingSettings'
-import type { TechnicalSheet } from '../../domain/technicalSheet'
+import type { TechnicalSheet, RecipeDetails } from '../../domain/technicalSheet'
 
 import TechnicalSheetPreview from './TechnicalSheetPreview'
 
@@ -39,6 +41,19 @@ export default function TechnicalSheetManager() {
     const [desired, setDesired] = useState('')
     const [preparation, setPreparation] = useState('')
     const [observations, setObservations] = useState('')
+    const [savedDetails, setSavedDetails] = useState<RecipeDetails | null>(null)
+    const dirty = !!loaded && !!savedDetails && (preparation !== savedDetails.preparation || observations !== savedDetails.observations)
+
+    function canDiscard() {
+        return !dirty || window.confirm('Hay cambios sin guardar. ¿Deseas descartarlos?')
+    }
+
+    useEffect(() => {
+        if (!dirty) return
+        const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+        window.addEventListener('beforeunload', warn)
+        return () => window.removeEventListener('beforeunload', warn)
+    }, [dirty])
 
     const [busy, setBusy] = useState(true)
     const [error, setError] = useState<string | null>(null)
@@ -67,7 +82,7 @@ export default function TechnicalSheetManager() {
 }, [])
 
 async function refreshRecipes() {
-    if (busy) return
+    if (busy || !canDiscard()) return
 
     setBusy(true)
     setError(null)
@@ -92,7 +107,7 @@ async function refreshRecipes() {
     }
 
 async function loadRecipe() {
-    if (!selectedId || busy) return
+    if (!selectedId || busy || !canDiscard()) return
 
     setBusy(true)
     setError(null)
@@ -105,11 +120,13 @@ async function loadRecipe() {
             ingredients,
             links,
             settings,
+            details,
         ] = await Promise.all([
             listRecipes(),
             listIngredients(),
             listRecipeIngredients(selectedId),
             listCostingSettings(),
+            getRecipeDetails(selectedId),
         ])
 
     const recipe = currentRecipes.find(
@@ -121,6 +138,9 @@ async function loadRecipe() {
     }
 
     setRecipes(currentRecipes)
+    setSavedDetails(details)
+    setPreparation(details.preparation)
+    setObservations(details.observations)
 
     setLoaded({
         recipe,
@@ -161,6 +181,24 @@ const sheet: TechnicalSheet | null =
         costing: preview.result,
     }
     : null
+
+// PERSISTENCIA_FICHAS_V5
+async function saveDetails() {
+    if (!loaded || busy) return
+    setBusy(true)
+    setError(null)
+    setMessage(null)
+    try {
+        const details = await saveRecipeDetails({
+            recipeId: loaded.recipe.id, preparation, observations,
+        })
+        setSavedDetails(details)
+        setPreparation(details.preparation)
+        setObservations(details.observations)
+        setMessage('Procedimiento y observaciones guardados en SQLite.')
+    } catch (cause) { setError(errorMessage(cause)) }
+    finally { setBusy(false) }
+}
 
 async function downloadPdf() {
     if (!sheet || busy) return
@@ -219,6 +257,8 @@ return (
             value={selectedId}
             disabled={busy}
             onChange={event => {
+                if (!canDiscard()) return
+                setSavedDetails(null)
                 setSelectedId(event.target.value)
                 setLoaded(null)
                 setDesired('')
@@ -304,6 +344,7 @@ return (
 
             <textarea
                 rows={5}
+                maxLength={20000}
                 value={preparation}
                 placeholder="Describe los pasos de preparación..."
                 className={`mt-2 ${inputStyle}`}
@@ -319,6 +360,7 @@ return (
 
             <textarea
                 rows={3}
+                maxLength={10000}
                 value={observations}
                 placeholder="Recomendaciones, técnicas o notas adicionales..."
                 className={`mt-2 ${inputStyle}`}
@@ -329,11 +371,17 @@ return (
             />
         </label>
 
-        <p className="text-xs text-amber-700">
-            El procedimiento y las observaciones son temporales
-            en esta versión. Se incluyen en el PDF, pero aún
-            no se guardan en SQLite.
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+            <button type="button" disabled={busy || !dirty}
+                onClick={() => void saveDetails()}
+                className="rounded-lg bg-[#173D32] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                Guardar procedimiento y observaciones
+            </button>
+            <span role="status" className={dirty ? 'text-xs text-amber-700' : 'text-xs text-slate-600'}>
+                {dirty ? 'Cambios sin guardar. El PDF incluye el texto actual.' : savedDetails?.updatedAt ? 'Textos guardados en SQLite.' : 'Sin textos registrados.'}
+            </span>
+        </div>
+        <p className="text-xs text-slate-500">Las porciones deseadas son una simulación y no modifican las porciones base.</p>
         </fieldset>
     )}
 

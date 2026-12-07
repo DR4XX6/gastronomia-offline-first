@@ -1,3 +1,4 @@
+import type { RecipeDetails, RecipeDetailsInput } from '../domain/technicalSheet'
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm'
 import type { Ingredient } from '../domain/ingredient'
 import type { Recipe } from '../domain/recipe'
@@ -27,7 +28,12 @@ type BackupRequest = {
     requestId: number
 }
 
+type DetailsRequest =
+    | { type: 'details:get'; requestId: number; recipeId: string }
+    | { type: 'details:save'; requestId: number; data: RecipeDetailsInput }
+
 type DatabaseRequest =
+    | DetailsRequest
     | IngredientRequest
     | RecipeRequest
     | RecipeIngredientRequest
@@ -169,16 +175,36 @@ async function initializeDatabase() {
             }
         }
 
+        // PERSISTENCIA_FICHAS_V5: migracion aditiva, sin sustituir datos anteriores.
+        if (schemaVersion < 5) {
+            db.exec('BEGIN TRANSACTION;')
+            try {
+                db.exec(`
+                    CREATE TABLE IF NOT EXISTS recipe_details (
+                        recipe_id TEXT NOT NULL PRIMARY KEY REFERENCES recipes(id) ON DELETE CASCADE,
+                        preparation TEXT NOT NULL DEFAULT '',
+                        observations TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL
+                    );
+                    UPDATE _app_meta SET value = '5' WHERE key = 'schema_version';
+                `)
+                db.exec('COMMIT;')
+            } catch (error) {
+                db.exec('ROLLBACK;')
+                throw error
+            }
+        }
+
         const versionActual = db.selectValue(`
             SELECT value FROM _app_meta WHERE key = 'schema_version'
         `)
-        if (versionActual !== '4') {
-            throw new Error('La base de datos no alcanzó la versión 4')
+        if (versionActual !== '5') {
+            throw new Error('La base de datos no alcanzó la versión 5')
         }
 
         const tablasEsperadas = [
             'ingredients', 'recipes', 'recipe_ingredients',
-            'ingredient_prices', 'recipe_servings', 'recipe_line_quantities'
+            'ingredient_prices', 'recipe_servings', 'recipe_line_quantities', 'recipe_details'
         ]
         for (const tabla of tablasEsperadas) {
             const tablaEncontrada = db.selectValue(
@@ -211,6 +237,33 @@ async function initializeDatabase() {
             const request = event.data
             try {
                 // Exportación completa de la base de datos local.
+                if (request.type === 'details:get' || request.type === 'details:save') {
+                    const recipeId = (request.type === 'details:get' ? request.recipeId : request.data.recipeId).trim()
+                    if (!recipeId || db.selectValue('SELECT 1 FROM recipes WHERE id = ?', [recipeId]) !== 1) {
+                        throw new Error('No se encontró la receta')
+                    }
+                    if (request.type === 'details:save') {
+                        const { preparation, observations } = request.data
+                        if (typeof preparation !== 'string' || typeof observations !== 'string' || preparation.length > 20000 || observations.length > 10000) {
+                            throw new Error('El procedimiento o las observaciones exceden el límite permitido')
+                        }
+                        db.exec({
+                            sql: `INSERT INTO recipe_details (recipe_id, preparation, observations, updated_at)
+                                VALUES (?, ?, ?, ?) ON CONFLICT(recipe_id) DO UPDATE SET
+                                preparation=excluded.preparation, observations=excluded.observations, updated_at=excluded.updated_at`,
+                            bind: [recipeId, preparation, observations, new Date().toISOString()],
+                        })
+                    }
+                    const row = db.selectObjects('SELECT preparation, observations, updated_at FROM recipe_details WHERE recipe_id = ?', [recipeId])[0]
+                    const details: RecipeDetails = {
+                        recipeId,
+                        preparation: row ? String(row.preparation) : '',
+                        observations: row ? String(row.observations) : '',
+                        updatedAt: row ? String(row.updated_at) : null,
+                    }
+                    self.postMessage({ type: 'details-result', requestId: request.requestId, details })
+                    return
+                }
                 if (request.type === 'backup:export') {
                     const bytes = sqlite3.capi.sqlite3_js_db_export(db)
 
@@ -583,7 +636,9 @@ async function initializeDatabase() {
                 })
             } catch (error) {
                 self.postMessage({
-                    type: request.type === 'backup:export'
+                    type: request.type === 'details:get' || request.type === 'details:save'
+                        ? 'details-error'
+                        : request.type === 'backup:export'
                         ? 'backup-error'
                         : isCostingRequest(request)
                         ? 'costing-error'

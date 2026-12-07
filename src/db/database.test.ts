@@ -290,3 +290,33 @@ describe('Respaldo SQLite: contrato de comunicación', () => {
         await expect(backupPending).resolves.toEqual(bytes)
     })
 })
+
+// PERSISTENCIA_FICHAS_V5
+describe('Fichas técnicas: contrato de persistencia', () => {
+    const details = { recipeId: 'rec-1', preparation: 'Cocinar', observations: 'Servir', updatedAt: '2026-12-06T12:00:00Z' }
+    it('recupera los textos de la receta solicitada', async () => {
+        const pending = database.getRecipeDetails('rec-1')
+        const { worker, message } = await sent('details:get')
+        expect(message.recipeId).toBe('rec-1')
+        worker.reply({ type: 'details-result', requestId: message.requestId, details })
+        await expect(pending).resolves.toEqual(details)
+    })
+    it('envía los textos y recibe confirmación', async () => {
+        const data = { recipeId: 'rec-1', preparation: 'Cocinar', observations: 'Servir' }
+        const pending = database.saveRecipeDetails(data)
+        const { worker, message } = await sent('details:save')
+        expect(message.data).toEqual(data)
+        worker.reply({ type: 'details-result', requestId: message.requestId, details })
+        await expect(pending).resolves.toEqual(details)
+    })
+    it('propaga errores de SQLite', async () => {
+        const pending = database.getRecipeDetails('rec-1')
+        const { worker, message } = await sent('details:get')
+        worker.reply({ type: 'details-error', requestId: message.requestId, message: 'No se encontró la receta' })
+        await expect(pending).rejects.toThrow('No se encontró la receta')
+    })
+    it('rechaza un identificador vacío sin iniciar el Worker', async () => {
+        await expect(database.getRecipeDetails(' ')).rejects.toThrow('obligatoria')
+        expect(FakeWorker.instances).toHaveLength(0)
+    })
+})
