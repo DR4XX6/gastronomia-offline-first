@@ -1,3 +1,4 @@
+import type { RestoreSummary } from './restoreData'
 import type { RecipeDetails, RecipeDetailsInput } from '../domain/technicalSheet'
 import type { Ingredient } from '../domain/ingredient'
 import type { Recipe } from '../domain/recipe'
@@ -50,6 +51,8 @@ type DatabaseMessage =
     | { type: 'backup-error'; requestId: number; message: string }
     | { type: 'details-result'; requestId: number; details: RecipeDetails }
     | { type: 'details-error'; requestId: number; message: string }
+    | { type: 'restore-result'; requestId: number; summary: RestoreSummary }
+    | { type: 'restore-error'; requestId: number; message: string }
 
 type IngredientCommand =
     | { type: 'ingredients:list' }
@@ -69,6 +72,7 @@ type RecipeIngredientCommand =
     | { type: 'recipe-ingredients:delete'; id: string; recipeId: string }
 
 type PendingRequest =
+    | { kind: 'restore'; resolve: (summary: RestoreSummary) => void; reject: (error: Error) => void }
     | { kind: 'details'; resolve: (details: RecipeDetails) => void; reject: (error: Error) => void }
     | {
           kind: 'backup'
@@ -154,7 +158,11 @@ export function initializeLocalDatabase(): Promise<string> {
 
                 pendingRequests.delete(message.requestId)
 
-                if (request.kind === 'details') {
+                if (request.kind === 'restore') {
+                    if (message.type === 'restore-result') request.resolve(message.summary)
+                    else if (message.type === 'restore-error') request.reject(new Error(message.message))
+                    else request.reject(new Error('Respuesta inesperada de restauración'))
+                } else if (request.kind === 'details') {
                     if (message.type === 'details-result') request.resolve(message.details)
                     else if (message.type === 'details-error') request.reject(new Error(message.message))
                     else request.reject(new Error('Respuesta inesperada de la ficha técnica'))
@@ -548,4 +556,25 @@ export async function saveRecipeDetails(data: RecipeDetailsInput): Promise<Recip
     if (!data.recipeId.trim()) throw new Error('La receta es obligatoria')
     if (typeof data.preparation !== 'string' || typeof data.observations !== 'string' || data.preparation.length > 20000 || data.observations.length > 10000) throw new Error('Textos inválidos o demasiado extensos')
     return sendDetailsRequest({ type: 'details:save', data: { ...data, recipeId: data.recipeId.trim() } })
+}
+
+// RESTAURACION_V5
+async function sendRestoreRequest(command: { type: 'restore:inspect'; bytes: Uint8Array } | { type: 'restore:apply'; bytes: Uint8Array; preventive: Uint8Array }): Promise<RestoreSummary> {
+    await initializeLocalDatabase()
+    return new Promise<RestoreSummary>((resolve, reject) => {
+        if (!worker) { reject(new Error('SQLite no está disponible')); return }
+        const requestId = ++nextRequestId
+        pendingRequests.set(requestId, { kind: 'restore', resolve, reject })
+        try { worker.postMessage({ ...command, requestId }) }
+        catch (error) {
+            pendingRequests.delete(requestId)
+            reject(error instanceof Error ? error : new Error(String(error)))
+        }
+    })
+}
+export function inspectDatabaseBackup(bytes: Uint8Array): Promise<RestoreSummary> {
+    return sendRestoreRequest({ type: 'restore:inspect', bytes })
+}
+export function restoreDatabaseBackup(bytes: Uint8Array, preventive: Uint8Array): Promise<RestoreSummary> {
+    return sendRestoreRequest({ type: 'restore:apply', bytes, preventive })
 }

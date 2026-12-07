@@ -1,3 +1,4 @@
+import { checkBackupBytes, readBackup, replaceBackupData } from './restoreData'
 import type { RecipeDetails, RecipeDetailsInput } from '../domain/technicalSheet'
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm'
 import type { Ingredient } from '../domain/ingredient'
@@ -32,7 +33,12 @@ type DetailsRequest =
     | { type: 'details:get'; requestId: number; recipeId: string }
     | { type: 'details:save'; requestId: number; data: RecipeDetailsInput }
 
+type RestoreRequest =
+    | { type: 'restore:inspect'; requestId: number; bytes: Uint8Array }
+    | { type: 'restore:apply'; requestId: number; bytes: Uint8Array; preventive: Uint8Array }
+
 type DatabaseRequest =
+    | RestoreRequest
     | DetailsRequest
     | IngredientRequest
     | RecipeRequest
@@ -233,9 +239,51 @@ async function initializeDatabase() {
             throw new Error('No se pudo verificar el registro OPFS')
         }
 
+        let restoreCompleted = false
         self.onmessage = (event: MessageEvent<DatabaseRequest>) => {
             const request = event.data
             try {
+                if (restoreCompleted) throw new Error('Recarga la aplicación después de restaurar los datos.')
+                if (request.type === 'restore:inspect' || request.type === 'restore:apply') {
+                    checkBackupBytes(request.bytes)
+                    const source = new sqlite3.oo1.DB(':memory:', 'c')
+                    // La memoria se libera después de cerrar la base temporal.
+                    const wasm = sqlite3.wasm as unknown as {
+                        allocFromTypedArray: (bytes: Uint8Array) => number
+                        dealloc: (pointer: number) => void
+                    }
+                    const capi = sqlite3.capi as unknown as {
+                        sqlite3_deserialize: (db: unknown, schema: string, ptr: number, size: number, capacity: number, flags: number) => number
+                        SQLITE_DESERIALIZE_READONLY: number
+                    }
+                    let ptr = 0
+                    let parsed: ReturnType<typeof readBackup>
+                    try {
+                        ptr = wasm.allocFromTypedArray(request.bytes)
+                        const rc = capi.sqlite3_deserialize(source.pointer, 'main', ptr, request.bytes.length, request.bytes.length, capi.SQLITE_DESERIALIZE_READONLY)
+                        if (rc !== 0) throw new Error('No se pudo abrir el respaldo SQLite (código ' + rc + ').')
+                        source.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;')
+                        parsed = readBackup({ rows: (sql, bind) => source.selectObjects(sql, bind) })
+                    } finally {
+                        source.close()
+                        if (ptr) wasm.dealloc(ptr)
+                    }
+                    if (request.type === 'restore:apply') {
+                        // Si alguien modificó datos después del respaldo preventivo, no restaurar.
+                        const current = sqlite3.capi.sqlite3_js_db_export(db)
+                        if (!(request.preventive instanceof Uint8Array) || current.length !== request.preventive.length ||
+                            current.some((value, i) => value !== request.preventive[i])) {
+                            throw new Error('Los datos actuales cambiaron. Descarga un nuevo respaldo preventivo.')
+                        }
+                        replaceBackupData({
+                            rows: (sql, bind) => db.selectObjects(sql, bind),
+                            run: (sql, bind) => { db.exec({ sql, bind: bind ?? [] }) },
+                        }, parsed.data)
+                        restoreCompleted = true
+                    }
+                    self.postMessage({ type: 'restore-result', requestId: request.requestId, summary: parsed.summary })
+                    return
+                }
                 // Exportación completa de la base de datos local.
                 if (request.type === 'details:get' || request.type === 'details:save') {
                     const recipeId = (request.type === 'details:get' ? request.recipeId : request.data.recipeId).trim()
@@ -636,7 +684,9 @@ async function initializeDatabase() {
                 })
             } catch (error) {
                 self.postMessage({
-                    type: request.type === 'details:get' || request.type === 'details:save'
+                    type: request.type === 'restore:inspect' || request.type === 'restore:apply'
+                        ? 'restore-error'
+                        : request.type === 'details:get' || request.type === 'details:save'
                         ? 'details-error'
                         : request.type === 'backup:export'
                         ? 'backup-error'

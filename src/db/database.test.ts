@@ -320,3 +320,29 @@ describe('Fichas técnicas: contrato de persistencia', () => {
         expect(FakeWorker.instances).toHaveLength(0)
     })
 })
+
+describe('Restauración SQLite: contrato de comunicación', () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const summary = { schema: 5, ingredients: 10, recipes: 3, details: 1 }
+    it('solicita la inspección sin modificar los datos', async () => {
+        const pending = database.inspectDatabaseBackup(bytes)
+        const { worker, message } = await sent('restore:inspect')
+        expect(message.bytes).toEqual(bytes)
+        worker.reply({ type: 'restore-result', requestId: message.requestId, summary })
+        await expect(pending).resolves.toEqual(summary)
+    })
+    it('envía el respaldo y la copia preventiva para restaurar', async () => {
+        const preventive = new Uint8Array([4, 5, 6])
+        const pending = database.restoreDatabaseBackup(bytes, preventive)
+        const { worker, message } = await sent('restore:apply')
+        expect(message).toMatchObject({ bytes, preventive })
+        worker.reply({ type: 'restore-result', requestId: message.requestId, summary })
+        await expect(pending).resolves.toEqual(summary)
+    })
+    it('propaga un error de restauración', async () => {
+        const pending = database.restoreDatabaseBackup(bytes, bytes)
+        const { worker, message } = await sent('restore:apply')
+        worker.reply({ type: 'restore-error', requestId: message.requestId, message: 'Los datos actuales cambiaron' })
+        await expect(pending).rejects.toThrow('Los datos actuales cambiaron')
+    })
+})

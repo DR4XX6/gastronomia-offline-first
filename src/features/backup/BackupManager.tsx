@@ -1,64 +1,95 @@
 import { useState } from 'react'
-import { exportDatabaseBackup } from '../../db/database'
+import { exportDatabaseBackup, inspectDatabaseBackup, restoreDatabaseBackup } from '../../db/database'
+import { MAX_BACKUP_BYTES, type RestoreSummary } from '../../db/restoreData'
 
+function downloadBytes(bytes: Uint8Array, prefix: string) {
+    const copy = Uint8Array.from(bytes)
+    const url = URL.createObjectURL(new Blob([copy.buffer], { type: 'application/vnd.sqlite3' }))
+    const filename = `${prefix}-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite3`
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    try { link.click() } finally {
+        link.remove()
+        window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    }
+    return filename
+}
+const buttonStyle = 'mt-3 rounded-xl bg-[#173D32] px-5 py-3 text-sm font-semibold text-white disabled:opacity-50'
 export default function BackupManager() {
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     const [message, setMessage] = useState('')
-
-    async function downloadBackup() {
-        if (busy) return
-        setBusy(true)
-        setError('')
-        setMessage('')
-        let url: string | undefined
-        try {
-            const bytes = await exportDatabaseBackup()
-            if (bytes.length < 100 || new TextDecoder().decode(bytes.slice(0, 16)) !== 'SQLite format 3\u0000') {
-                throw new Error('El encabezado del respaldo SQLite no es válido')
-            }
-            const copy = Uint8Array.from(bytes)
-            const blob = new Blob([copy.buffer], { type: 'application/vnd.sqlite3' })
-            const date = new Date().toISOString().replace(/[:.]/g, '-')
-            const filename = `gestor-gastronomico-${date}.sqlite3`
-            url = URL.createObjectURL(blob)
-            const link = document.createElement('a')
-            link.href = url
-            link.download = filename
-            document.body.appendChild(link)
-            try { link.click() } finally { link.remove() }
-            setMessage(`Respaldo generado. Revisa tus descargas: ${filename}`)
-        } catch (cause) {
-            setError(cause instanceof Error ? cause.message : String(cause))
-        } finally {
-            if (url) {
-                const objectUrl = url
-                window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30000)
-            }
-            setBusy(false)
-        }
+    const [candidate, setCandidate] = useState<{ name: string; bytes: Uint8Array; summary: RestoreSummary } | null>(null)
+    const [preventive, setPreventive] = useState<Uint8Array | null>(null)
+    const [confirmed, setConfirmed] = useState(false)
+    const [restored, setRestored] = useState(false)
+    async function run(action: () => Promise<void>) {
+        if (busy || restored) return
+        setBusy(true); setError(''); setMessage('')
+        try { await action() }
+        catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+        finally { setBusy(false) }
     }
-
+    async function choose(file: File) {
+        setCandidate(null); setPreventive(null); setConfirmed(false)
+        await run(async () => {
+            if (file.size > MAX_BACKUP_BYTES) throw new Error('El respaldo supera 16 MiB.')
+            const bytes = new Uint8Array(await file.arrayBuffer())
+            const summary = await inspectDatabaseBackup(bytes)
+            setCandidate({ name: file.name, bytes, summary })
+        })
+    }
+    async function apply() {
+        if (!candidate || !preventive || !confirmed || busy || restored) return
+        if (!window.confirm('Se sustituirán TODOS los registros gastronómicos por los del respaldo. ¿Confirmas la restauración?')) return
+        await run(async () => {
+            await restoreDatabaseBackup(candidate.bytes, preventive)
+            setRestored(true)
+            setMessage('Restauración completada. Recarga la aplicación antes de seguir trabajando.')
+        })
+    }
     return (
         <section aria-labelledby="backup-title" className="mt-8 rounded-2xl bg-white p-5 shadow-sm sm:p-6">
             <p className="text-xs font-bold uppercase tracking-widest text-green-700">Protección de datos</p>
             <h2 id="backup-title" className="mt-2 text-2xl font-bold text-slate-900">Respaldo de información</h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Descarga una copia de seguridad de tus ingredientes, recetas, precios y configuraciones de costeo almacenados localmente.
-            </p>
+            <p className="mt-2 text-sm text-slate-600">Exporta y recupera tus ingredientes, recetas, costos y fichas técnicas sin conexión.</p>
             <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
                 <h3 className="font-semibold text-slate-800">Copia de seguridad SQLite</h3>
-                <p className="mt-2 text-sm text-slate-600">La exportación funciona sin conexión a Internet y no modifica tus registros.</p>
-                <button type="button" disabled={busy} onClick={() => void downloadBackup()}
-                    className="mt-4 rounded-xl bg-[#173D32] px-5 py-3 font-semibold text-white hover:bg-[#245344] disabled:opacity-50">
-                    {busy ? 'Generando respaldo...' : 'Descargar copia de seguridad'}
-                </button>
+                <button type="button" disabled={busy || restored} className={buttonStyle} onClick={() => void run(async () => {
+                    const filename = downloadBytes(await exportDatabaseBackup(), 'gestor-gastronomico')
+                    setMessage('Respaldo generado. Revisa tus descargas: ' + filename)
+                })}>Descargar copia de seguridad</button>
             </div>
+            <div className="mt-4 rounded-xl border border-slate-200 p-4">
+                <h3 className="font-semibold text-slate-800">Restaurar copia de seguridad</h3>
+                <p className="mt-2 text-sm text-amber-800">Esta operación sustituye los registros actuales. Un respaldo v4 no contiene procedimientos ni observaciones.</p>
+                <label className="mt-3 block text-sm font-medium">Seleccionar respaldo SQLite (v4 o v5)
+                    <input type="file" accept=".sqlite3,.sqlite,.db" disabled={busy || restored} className="mt-2 block w-full text-sm" onChange={event => {
+                        const file = event.target.files?.[0]; event.target.value = ''
+                        if (file) void choose(file)
+                    }}/>
+                </label>
+                {candidate && !restored && <div className="mt-4 space-y-2 text-sm">
+                    <p className="break-all font-semibold">Archivo validado: {candidate.name}</p>
+                    <p>Esquema {candidate.summary.schema} · {candidate.summary.ingredients} ingredientes · {candidate.summary.recipes} recetas · {candidate.summary.details} fichas con textos</p>
+                    <button type="button" disabled={busy} className={buttonStyle} onClick={() => void run(async () => {
+                        setPreventive(null); setConfirmed(false)
+                        const bytes = await exportDatabaseBackup()
+                        const filename = downloadBytes(bytes, 'preventivo-antes-de-restaurar')
+                        setPreventive(bytes)
+                        setMessage('Verifica que la copia preventiva se descargó: ' + filename)
+                    })}>Descargar respaldo preventivo</button>
+                    {preventive && <label className="mt-3 flex items-center gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)}/> Confirmo que guardé el respaldo preventivo y deseo reemplazar los datos.</label>}
+                    <button type="button" disabled={busy || !confirmed || !preventive} className="mt-3 rounded-lg bg-red-700 px-4 py-2 font-semibold text-white disabled:opacity-50" onClick={() => void apply()}>Restaurar datos</button>
+                </div>}
+            </div>
+            {busy && <p role="status" className="mt-3 text-sm">Procesando…</p>}
             {message && <p role="status" className="mt-4 break-all rounded-lg bg-green-50 p-3 text-sm text-green-800">{message}</p>}
             {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-            <p className="mt-4 text-xs text-slate-500">
-                Conserva tus respaldos fuera del navegador. El archivo contiene tus datos locales sin cifrado. La restauración se habilitará posteriormente.
-            </p>
+            {restored && <button type="button" className={buttonStyle} onClick={() => window.location.reload()}>Recargar aplicación</button>}
+            <p className="mt-4 text-xs text-slate-500">Conserva tus respaldos fuera del navegador. Contienen datos sin cifrado. La restauración conserva el esquema 5 y los metadatos del dispositivo.</p>
         </section>
     )
 }
