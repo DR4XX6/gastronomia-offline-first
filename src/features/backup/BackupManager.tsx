@@ -17,7 +17,7 @@ function downloadBytes(bytes: Uint8Array, prefix: string) {
     return filename
 }
 const buttonStyle = 'mt-3 rounded-xl bg-[#173D32] px-5 py-3 text-sm font-semibold text-white disabled:opacity-50'
-export default function BackupManager() {
+export default function BackupManager({ onRestoreLock }: { onRestoreLock: (locked: boolean) => void }) {
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     const [message, setMessage] = useState('')
@@ -44,11 +44,18 @@ export default function BackupManager() {
     async function apply() {
         if (!candidate || !preventive || !confirmed || busy || restored) return
         if (!window.confirm('Se sustituirán TODOS los registros gastronómicos por los del respaldo. ¿Confirmas la restauración?')) return
-        await run(async () => {
-            await restoreDatabaseBackup(candidate.bytes, preventive)
-            setRestored(true)
-            setMessage('Restauración completada. Recarga la aplicación antes de seguir trabajando.')
-        })
+        onRestoreLock(true)
+        let success = false
+        try {
+            await run(async () => {
+                await restoreDatabaseBackup(candidate.bytes, preventive)
+                success = true
+                setRestored(true)
+                setMessage('Restauración completada. Recarga la aplicación antes de seguir trabajando.')
+            })
+        } finally {
+            if (!success) onRestoreLock(false)
+        }
     }
     return (
         <section aria-labelledby="backup-title" className="mt-8 rounded-2xl bg-white p-5 shadow-sm sm:p-6">
@@ -66,11 +73,12 @@ export default function BackupManager() {
                 <h3 className="font-semibold text-slate-800">Restaurar copia de seguridad</h3>
                 <p className="mt-2 text-sm text-amber-800">Esta operación sustituye los registros actuales. Un respaldo v4 no contiene procedimientos ni observaciones.</p>
                 <label className="mt-3 block text-sm font-medium">Seleccionar respaldo SQLite (v4 o v5)
-                    <input type="file" accept=".sqlite3,.sqlite,.db" disabled={busy || restored} className="mt-2 block w-full text-sm" onChange={event => {
+                    <input type="file" accept=".sqlite3,.sqlite,.db" disabled={busy || restored} className="gg-file mt-2" aria-describedby="gg-file-help" onChange={event => {
                         const file = event.target.files?.[0]; event.target.value = ''
                         if (file) void choose(file)
                     }}/>
                 </label>
+                <p id="gg-file-help" className="gg-file-help">Formatos .sqlite3, .sqlite y .db · máximo 16 MiB. Guarda los cambios pendientes antes de restaurar.</p>
                 {candidate && !restored && <div className="mt-4 space-y-2 text-sm">
                     <p className="break-all font-semibold">Archivo validado: {candidate.name}</p>
                     <p>Esquema {candidate.summary.schema} · {candidate.summary.ingredients} ingredientes · {candidate.summary.recipes} recetas · {candidate.summary.details} fichas con textos</p>
