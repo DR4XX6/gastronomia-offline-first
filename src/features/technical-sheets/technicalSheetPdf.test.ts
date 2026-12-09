@@ -97,3 +97,40 @@ function createSheet(): TechnicalSheet {
         expect(doc.getNumberOfPages()).toBeGreaterThan(1)
     })
 })
+
+// Regresiones del formato institucional de bajo consumo de tinta.
+function pageCommands(doc: ReturnType<typeof generateTechnicalSheetPdf>): string[] {
+    // jsPDF conserva los comandos de dibujo sin comprimir en internal.pages.
+    const { pages } = doc.internal as unknown as { pages: string[][] }
+    return pages.slice(1).map(page => page.join('\n'))
+}
+
+describe('Formato institucional minimalista', () => {
+    it('elimina los prefijos decorativos y la leyenda técnica del pie', () => {
+        const content = pageCommands(generateTechnicalSheetPdf(createSheet())).join('\n')
+        expect(content).toContain('Ingredientes y costeo')
+        expect(content).toContain('Observaciones')
+        expect(content).toContain('Procedimiento de preparaci')
+        expect(content).not.toMatch(/0[123] \/ /)
+        expect(content).not.toContain('GESTOR GASTRON')
+        expect(content).not.toContain('Hugo Lira')
+        expect(content).toContain('Formato acad')
+        expect(content).toContain('sin gastos indirectos')
+    })
+
+    it('incluye el pie institucional en cada página de una ficha extensa', () => {
+        const sheet = createSheet()
+        sheet.preparation = Array.from({ length: 120 }, (_, i) => `Paso ${i + 1}: preparar los ingredientes.`).join('\n')
+        const doc = generateTechnicalSheetPdf(sheet)
+        const pages = pageCommands(doc)
+        expect(pages.length).toBeGreaterThan(1)
+        expect(pages.length).toBe(doc.getNumberOfPages())
+        for (const page of pages) {
+            expect(page).toContain('Instituto Tecnol')
+            expect(page).toContain('Superior de Teposcolula')
+            expect(page).toContain('Licenciatura en Gastronom')
+            expect(page).not.toContain('Hugo Lira')
+        }
+        expect(pages.join('\n')).toContain('Paso 120: preparar los ingredientes.')
+    })
+})

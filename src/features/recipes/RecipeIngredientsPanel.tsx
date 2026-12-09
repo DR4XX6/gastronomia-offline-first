@@ -18,35 +18,23 @@ function errorMessage(error: unknown): string {
 }
 
 export function RecipeIngredientsPanel({ recipes }: RecipeIngredientsPanelProps) {
-    const [recipeId, setRecipeId] = useState(recipes[0]?.id ?? '')
+    const [requestedRecipeId, setRecipeId] = useState(recipes[0]?.id ?? '')
+    const recipeId = recipes.some(recipe => recipe.id === requestedRecipeId)
+        ? requestedRecipeId : recipes[0]?.id ?? ''
     const [ingredients, setIngredients] = useState<Ingredient[]>([])
     const [links, setLinks] = useState<RecipeIngredient[]>([])
     const [candidateId, setCandidateId] = useState('')
-    const [loading, setLoading] = useState(false)
+    const [loadedFor, setLoadedFor] = useState<{ recipeId: string; recipes: Recipe[] } | null>(null)
+    // Una lectura de otra receta o de otro catálogo no habilita los controles.
+    const loading = !!recipeId && (loadedFor?.recipeId !== recipeId || loadedFor.recipes !== recipes)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
-
-    // Mantener una receta válida al agregar o eliminar recetas en el CRUD.
-    useEffect(() => {
-        if (!recipes.some((recipe) => recipe.id === recipeId)) {
-            setRecipeId(recipes[0]?.id ?? '')
-        }
-    }, [recipes, recipeId])
 
     // Cargar los ingredientes y las asociaciones de la receta seleccionada.
     // El indicador "active" evita mostrar resultados de selecciones antiguas.
     useEffect(() => {
         let active = true
-        if (!recipeId || !recipes.some((recipe) => recipe.id === recipeId)) {
-            setLinks([])
-            setLoading(false)
-            return () => { active = false }
-        }
-
-        setLoading(true)
-        setError(null)
-        setLinks([])
-        setCandidateId('')
+        if (!recipeId) return
 
         void Promise.all([
             listIngredients(),
@@ -56,12 +44,18 @@ export function RecipeIngredientsPanel({ recipes }: RecipeIngredientsPanelProps)
                 if (!active) return
                 setIngredients(catalog)
                 setLinks(associations)
+                setError(null)
             })
             .catch((cause: unknown) => {
-                if (active) setError(errorMessage(cause))
+                if (!active) return
+                setIngredients([])
+                setLinks([])
+                setError(errorMessage(cause))
             })
             .finally(() => {
-                if (active) setLoading(false)
+                if (!active) return
+                setCandidateId('')
+                setLoadedFor({ recipeId, recipes })
             })
 
         return () => { active = false }
@@ -140,8 +134,8 @@ export function RecipeIngredientsPanel({ recipes }: RecipeIngredientsPanelProps)
                 Ingredientes de una receta
             </h3>
             <p className="mt-2 text-sm text-slate-600">
-                Asocia ingredientes existentes. Las cantidades y unidades se agregarán
-                en una etapa posterior, después de su validación académica.
+                Asocia ingredientes existentes. Configura sus cantidades, unidades y mermas
+                en el módulo de Costeo (fórmulas sujetas a validación académica).
             </p>
 
             {recipes.length === 0 ? (
@@ -159,8 +153,10 @@ export function RecipeIngredientsPanel({ recipes }: RecipeIngredientsPanelProps)
                             value={selectedRecipe?.id ?? ''}
                             onChange={(event) => {
                                 setRecipeId(event.target.value)
+                                setLoadedFor(null)
                                 setCandidateId('')
                                 setLinks([])
+                                setError(null)
                             }}
                             disabled={loading || busy}
                             className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-3 text-slate-900 disabled:opacity-60"
@@ -171,7 +167,7 @@ export function RecipeIngredientsPanel({ recipes }: RecipeIngredientsPanelProps)
                         </select>
                     </div>
 
-                    {error && (
+                    {error && !loading && (
                         <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-700">
                             Error de asociación: {error}
                         </p>
@@ -260,7 +256,7 @@ export function RecipeIngredientsPanel({ recipes }: RecipeIngredientsPanelProps)
                                 </ul>
                             )}
                             <p className="mt-4 text-xs text-slate-500">
-                                Si registras ingredientes en el módulo superior, pulsa
+                                Si registras ingredientes en el módulo Ingredientes, pulsa
                                 «Actualizar catálogo» para verlos aquí.
                             </p>
                         </>

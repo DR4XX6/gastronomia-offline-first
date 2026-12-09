@@ -8,7 +8,9 @@ const buildRevision = () => document.querySelector<HTMLMetaElement>('meta[name="
 // GG_PWA_UPDATE_V1: no recargar automáticamente mientras se editan datos.
 export default function OfflineStatus({ locked = false }: { locked?: boolean }) {
   const [online, setOnline] = useState(navigator.onLine)
-  const [workerState, setWorkerState] = useState<WorkerState>('preparing')
+  const [workerState, setWorkerState] = useState<WorkerState>(() =>
+    import.meta.env.PROD && 'serviceWorker' in navigator ? 'preparing' : 'unavailable'
+  )
   const [revision, setRevision] = useState<string | null>(null)
   const [available, setAvailable] = useState(false)
   const [dismissed, setDismissed] = useState(false)
@@ -32,7 +34,6 @@ export default function OfflineStatus({ locked = false }: { locked?: boolean }) 
       window.removeEventListener('offline', refreshNetwork)
     }
     if (!import.meta.env.PROD || !('serviceWorker' in navigator)) {
-      setWorkerState('unavailable')
       return () => { active = false; cleanupNetwork() }
     }
     let previousController = sw.controller
@@ -122,7 +123,8 @@ export default function OfflineStatus({ locked = false }: { locked?: boolean }) 
     window.addEventListener('online', onOnline)
     window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVisible)
-    refreshController()
+    // La comprobación inicial espera a un registro activo del navegador.
+    void sw.ready.then(refreshController)
     void sw.register(`${import.meta.env.BASE_URL}service-worker.js`, { scope: import.meta.env.BASE_URL, updateViaCache: 'none' })
       .then(value => {
         if (!active) return

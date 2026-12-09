@@ -148,7 +148,7 @@ function LineForm({ link, name, initial, onSave, busy }: {
 export default function CostingManager() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([])
   const [recipes, setRecipes] = useState<Recipe[]>([])
-  const [links, setLinks] = useState<RecipeIngredient[]>([])
+  const [linkSnapshot, setLinkSnapshot] = useState<{ recipeId: string; items: RecipeIngredient[] } | null>(null)
   const [settings, setSettings] = useState<CostingSnapshot>(empty)
   const [selectedRecipe, setSelectedRecipe] = useState('')
   const [servings, setServings] = useState('')
@@ -173,21 +173,20 @@ export default function CostingManager() {
   }, [])
 
   useEffect(() => {
+    if (!selectedRecipe) return
     let active = true
-    if (!selectedRecipe) {
-      setLinks([])
-      return
-    }
     void listRecipeIngredients(selectedRecipe)
-      .then(items => { if (active) setLinks(items) })
+      .then(items => { if (active) setLinkSnapshot({ recipeId: selectedRecipe, items }) })
       .catch(cause => { if (active) setError(errorText(cause)) })
     return () => { active = false }
   }, [selectedRecipe])
 
   const current = recipes.find(recipe => recipe.id === selectedRecipe)
+  const linksReady = !!current && linkSnapshot?.recipeId === selectedRecipe
+  const links = linkSnapshot?.recipeId === selectedRecipe ? linkSnapshot.items : []
   const savedServings = settings.recipeServings.find(x => x.recipeId === selectedRecipe)?.servings
   const desiredCount = desired.trim() === '' ? undefined : Number(desired)
-  const preview = current
+  const preview = current && linksReady
     ? buildRecipeCostPreview(current, links, ingredients, settings, desiredCount)
     : null
 
@@ -220,15 +219,21 @@ export default function CostingManager() {
     setBusy(true)
     setError(null)
     try {
-      const [catalog, allRecipes, snapshot, associations] = await Promise.all([
+      const [catalog, allRecipes, snapshot] = await Promise.all([
         listIngredients(), listRecipes(), listCostingSettings(),
-        selectedRecipe ? listRecipeIngredients(selectedRecipe) : Promise.resolve([]),
       ])
+      const nextRecipe = allRecipes.some(r => r.id === selectedRecipe)
+        ? selectedRecipe : allRecipes[0]?.id ?? ''
+      const associations = nextRecipe ? await listRecipeIngredients(nextRecipe) : []
       setIngredients(catalog)
       setRecipes(allRecipes)
       setSettings(snapshot)
-      setLinks(associations)
-      if (!allRecipes.some(r => r.id === selectedRecipe)) setSelectedRecipe(allRecipes[0]?.id ?? '')
+      setLinkSnapshot(nextRecipe ? { recipeId: nextRecipe, items: associations } : null)
+      if (nextRecipe !== selectedRecipe) {
+        setSelectedRecipe(nextRecipe)
+        setServings('')
+        setDesired('')
+      }
     } catch (cause) { setError(errorText(cause)) }
     finally { setBusy(false) }
   }
@@ -251,12 +256,12 @@ export default function CostingManager() {
             {ingredients.map(ingredient => <PriceForm key={ingredient.id} ingredient={ingredient}
               initial={settings.ingredientPrices.find(x => x.ingredientId === ingredient.id)}
               busy={busy} onSave={data => save({ type: 'costing:ingredient', data })}/>)}
-          </ul> : <p className="text-slate-600">Agrega ingredientes en el catálogo superior.</p>}
+          </ul> : <p className="text-slate-600">Agrega ingredientes en el módulo Ingredientes.</p>}
 
           <h3 className="mt-8 text-lg font-semibold text-slate-900">2. Cantidades y porciones de receta</h3>
           <label className={labelStyle} htmlFor="cost-recipe">Receta</label>
-          <select id="cost-recipe" className={inputStyle} value={selectedRecipe}
-            onChange={event => { setSelectedRecipe(event.target.value); setLinks([]); setDesired('') }}>
+          <select id="cost-recipe" className={inputStyle} value={selectedRecipe} disabled={busy}
+            onChange={event => { setSelectedRecipe(event.target.value); setLinkSnapshot(null); setServings(''); setDesired(''); setError(null) }}>
             {recipes.length === 0 && <option value="">Sin recetas</option>}
             {recipes.map(recipe => <option key={recipe.id} value={recipe.id}>{recipe.name}</option>)}
           </select>
@@ -285,7 +290,7 @@ export default function CostingManager() {
             <input type="number" className={inputStyle} min="1" step="1" value={desired}
               onChange={event => setDesired(event.target.value)} placeholder="Usar porciones base"/>
           </label>
-          {!preview ? <p className="mt-3 text-slate-600">Selecciona una receta para calcular.</p>
+          {!preview ? <p className="mt-3 text-slate-600">{current ? 'Asociaciones pendientes de cargar. Si ocurre un error, actualiza los catálogos.' : 'Selecciona una receta para calcular.'}</p>
             : !preview.ready ? <div className="mt-3 rounded-lg bg-amber-50 p-3 text-amber-900">
               <p className="font-semibold">Costeo pendiente de completar</p>
               <ul className="mt-2 list-disc pl-5">

@@ -18,6 +18,7 @@ import type { TechnicalSheet, RecipeDetails } from '../../domain/technicalSheet'
 import TechnicalSheetPreview from './TechnicalSheetPreview'
 
 interface LoadedRecipe {
+    generatedAt: Date
     recipe: Recipe
     ingredients: Ingredient[]
     links: RecipeIngredient[]
@@ -31,6 +32,14 @@ function errorMessage(error: unknown): string {
     return error instanceof Error
         ? error.message
         : String(error)
+}
+
+// La hora se obtiene al cargar o exportar, nunca al renderizar.
+function sheetDate(): Date { return new Date() }
+
+async function exportSheet(sheet: TechnicalSheet) {
+    const { downloadTechnicalSheetPdf } = await import('./generateTechnicalSheetPdf')
+    downloadTechnicalSheetPdf({ ...sheet, generatedAt: sheetDate() })
 }
 
 export default function TechnicalSheetManager() {
@@ -143,6 +152,7 @@ async function loadRecipe() {
     setObservations(details.observations)
 
     setLoaded({
+        generatedAt: sheetDate(),
         recipe,
         ingredients,
         links,
@@ -177,7 +187,7 @@ const sheet: TechnicalSheet | null =
         recipeName: loaded.recipe.name,
         preparation,
         observations,
-        generatedAt: new Date(),
+        generatedAt: loaded.generatedAt,
         costing: preview.result,
     }
     : null
@@ -208,14 +218,7 @@ async function downloadPdf() {
     setMessage(null)
 
     try {
-        const { downloadTechnicalSheetPdf } = await import(
-        './generateTechnicalSheetPdf'
-    )
-
-    downloadTechnicalSheetPdf({
-        ...sheet,
-        generatedAt: new Date(),
-    })
+        await exportSheet(sheet)
 
     setMessage('PDF generado. Revisa tus descargas.')
     } catch (cause) {
