@@ -1,3 +1,4 @@
+import './sqliteVfsConfig'
 import { checkBackupBytes, readBackup, replaceBackupData } from './restoreData'
 import type { RecipeDetails, RecipeDetailsInput } from '../domain/technicalSheet'
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm'
