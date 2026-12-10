@@ -31,13 +31,13 @@ for (let i = 0; i < files.length; i++) {
 const revision = hash.digest('hex').slice(0, 12)
 const marker = `<meta name="gg-build-revision" content="${revision}">`
 await writeFile(indexPath, html.replace('</head>', marker + '</head>'), 'utf8')
-const assets = ['./', ...paths.map(path => `./${path}`)]
+const assets = ['./', ...paths.filter(path => path !== 'index.html').map(path => `./${path}`)]
 const source = `/* Generado automáticamente para producción. Revisión: ${revision} */
 const CACHE_PREFIX = 'gestor-gastronomico-offline-'
 const CACHE_NAME = CACHE_PREFIX + '${revision}'
 const PRECACHE = ${JSON.stringify(assets, null, 2)}
 const PRECACHE_URLS = PRECACHE.map(path => new URL(path, self.registration.scope).href)
-const SHELL = new URL('./index.html', self.registration.scope).href
+const SHELL = new URL('./', self.registration.scope).href
 const REVISION_MARKER = ${JSON.stringify(marker)}
 
 async function inCache(name, url) {
